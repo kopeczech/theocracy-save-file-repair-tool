@@ -20,13 +20,16 @@ So you don't need to manually edit or delete any bytes in a hex editor, this too
 - **Safe Backups:** Automatically preserves an untouched `.bak` copy on first repair.
 - **Multi-Language UI (i18n):** Auto-detects your OS language and supports English, Čeština, Français, Deutsch, Italiano, Magyar, Polski, and Español.
 
+## Download
+Pre-built standalone executables (no Python installation required) are available on the [Releases page](https://github.com/kopeczech/theocracy-save-file-repair-tool/releases).
+
 ## Requirements & Running from Source
 - **Python 3.11+**
 - On Linux, ensure `tkinter` is installed (e.g., `sudo apt install python3-tk`).
 
 ```bash
-git clone [https://github.com/](https://github.com/)<your-username>/theocracy-save-repair.git
-cd theocracy-save-repair
+git clone https://github.com/kopeczech/theocracy-save-file-repair-tool.git
+cd theocracy-save-file-repair-tool
 python app.py
 ```
 
