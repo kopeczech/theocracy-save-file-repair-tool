@@ -1,10 +1,10 @@
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+from i18n import SUPPORTED_LANGUAGES, Translator
 from repair import repair_save_file
 
-# Candidate default save directories checked in order on startup
 DEFAULT_SAVE_DIRS = [
     Path.home() / "Saved Games" / "Theocracy" / "save",
     Path(r"C:\Program Files\Theocracy\save"),
@@ -13,18 +13,13 @@ DEFAULT_SAVE_DIRS = [
 
 
 def find_initial_directory() -> Path:
-    """Returns the first existing candidate save directory, or CWD as fallback."""
     for candidate in DEFAULT_SAVE_DIRS:
         if candidate.is_dir():
             return candidate
     return Path.cwd()
 
 
-def read_save_title(file_path: Path) -> str:
-    """
-    Reads the null-terminated save game name from the very start of a .tsg file.
-    Only reads the first 256 bytes so listing a folder stays fast.
-    """
+def read_save_title(file_path: Path, fallback: str) -> str:
     try:
         with file_path.open("rb") as f:
             header = f.read(256)
@@ -35,31 +30,33 @@ def read_save_title(file_path: Path) -> str:
                 return title
     except OSError:
         pass
-    return "<Unnamed Save>"
+    return fallback
 
 
 class SaveRepairApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Theocracy Save File Repair Tool")
-        self.root.geometry("720x520")
-        self.root.minsize(560, 420)
+        self.i18n = Translator()  # Auto-detects system language on startup
+        self.root.geometry("760x540")
+        self.root.minsize(580, 440)
 
         self.current_dir: Path = find_initial_directory()
         self.listed_files: list[Path] = []
 
+        # Map native display names ("Čeština") <-> ISO codes ("cs")
+        self._name_to_code = {name: code for code, name in SUPPORTED_LANGUAGES.items()}
+
         self._build_ui()
+        self._apply_translations()
         self.load_directory(self.current_dir)
 
     def _build_ui(self) -> None:
-        # --- 1. Top Bar: Directory Picker ---
+        # --- 1. Top Bar: Directory Picker + Language Switcher ---
         top_frame = tk.Frame(self.root, padx=10, pady=10)
         top_frame.pack(fill=tk.X)
 
-        select_btn = tk.Button(
-            top_frame, text="Select Save Folder...", command=self.on_select_folder
-        )
-        select_btn.pack(side=tk.LEFT)
+        self.select_btn = tk.Button(top_frame, command=self.on_select_folder)
+        self.select_btn.pack(side=tk.LEFT)
 
         self.dir_var = tk.StringVar(value=str(self.current_dir))
         dir_label = tk.Label(
@@ -67,13 +64,27 @@ class SaveRepairApp:
         )
         dir_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
+        # Language selector on the right
+        self.lang_var = tk.StringVar(value=SUPPORTED_LANGUAGES[self.i18n.lang])
+        lang_combo = ttk.Combobox(
+            top_frame,
+            textvariable=self.lang_var,
+            values=list(SUPPORTED_LANGUAGES.values()),
+            state="readonly",
+            width=12,
+        )
+        lang_combo.pack(side=tk.RIGHT)
+        lang_combo.bind("<<ComboboxSelected>>", self.on_language_changed)
+
+        self.lang_label = tk.Label(top_frame, padx=6)
+        self.lang_label.pack(side=tk.RIGHT)
+
         # --- 2. Middle Section: Save Listbox + Scrollbar ---
         list_frame = tk.Frame(self.root, padx=10)
         list_frame.pack(fill=tk.BOTH, expand=True)
 
-        tk.Label(
-            list_frame, text="Theocracy Save Files (.tsg) — select one to repair:"
-        ).pack(anchor="w")
+        self.list_header_label = tk.Label(list_frame)
+        self.list_header_label.pack(anchor="w")
 
         list_container = tk.Frame(list_frame)
         list_container.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
@@ -96,7 +107,6 @@ class SaveRepairApp:
 
         self.repair_btn = tk.Button(
             action_frame,
-            text="Repair Selected Save File",
             command=self.on_repair_selected,
             bg="#2e7d32",
             fg="white",
@@ -105,35 +115,57 @@ class SaveRepairApp:
         )
         self.repair_btn.pack(side=tk.LEFT)
 
-        refresh_btn = tk.Button(
+        self.refresh_btn = tk.Button(
             action_frame,
-            text="Refresh List",
             command=lambda: self.load_directory(self.current_dir),
             padx=10,
             pady=4,
         )
-        refresh_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.refresh_btn.pack(side=tk.LEFT, padx=(8, 0))
 
         # --- 4. Bottom Log Output ---
         log_frame = tk.Frame(self.root, padx=10)
         log_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
 
-        tk.Label(log_frame, text="Repair Report:").pack(anchor="w")
+        self.report_header_label = tk.Label(log_frame)
+        self.report_header_label.pack(anchor="w")
+
         self.log_box = scrolledtext.ScrolledText(
             log_frame, height=10, state=tk.DISABLED, font=("Consolas", 9)
         )
         self.log_box.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
 
+    def _apply_translations(self) -> None:
+        """Updates all static UI labels and button texts to the active language."""
+        t = self.i18n.t
+        self.root.title(t("window_title"))
+        self.lang_label.config(text=t("language_label"))
+        self.select_btn.config(text=t("select_folder_btn"))
+        self.list_header_label.config(text=t("list_header"))
+        self.repair_btn.config(text=t("repair_btn"))
+        self.refresh_btn.config(text=t("refresh_btn"))
+        self.report_header_label.config(text=t("report_header"))
+
+    def on_language_changed(self, _event: tk.Event) -> None:  # type: ignore[type-arg]
+        selected_name = self.lang_var.get()
+        code = self._name_to_code.get(selected_name, "en")
+        self.i18n.set_language(code)
+        self._apply_translations()
+        self.load_directory(self.current_dir)
+
     def load_directory(self, folder: Path) -> None:
-        """Populates the Listbox with .tsg files and displays their embedded save titles."""
+        t = self.i18n.t
         self.current_dir = folder
         self.dir_var.set(str(folder.resolve()))
+
+        # Preserve current selection index if refreshing the same directory
+        prev_selection = self.file_listbox.curselection()
+        prev_idx = prev_selection[0] if prev_selection else None
 
         self.file_listbox.delete(0, tk.END)
         self.listed_files.clear()
 
         try:
-            # Filter strictly for .tsg files (case-insensitive)
             tsg_files = sorted(
                 (
                     p
@@ -144,44 +176,49 @@ class SaveRepairApp:
             )
 
             for f in tsg_files:
-                save_title = read_save_title(f)
+                save_title = read_save_title(f, fallback=t("unnamed_save"))
                 size_kb = f.stat().st_size / 1024
                 self.listed_files.append(f)
                 self.file_listbox.insert(
                     tk.END, f"{save_title}   [{f.name} — {size_kb:,.1f} KB]"
                 )
 
-            self._log(f"Found {len(tsg_files)} .tsg save file(s) in: {folder}")
+            if prev_idx is not None and prev_idx < len(self.listed_files):
+                self.file_listbox.selection_set(prev_idx)
+
+            self._log(t("found_files", count=len(tsg_files), folder=folder))
         except OSError as err:
-            messagebox.showerror("Directory Error", f"Could not read folder:\n{err}")
+            messagebox.showerror(
+                t("dir_error_title"), t("dir_error_msg", err=err)
+            )
 
     def on_select_folder(self) -> None:
         chosen = filedialog.askdirectory(
-            initialdir=str(self.current_dir), title="Select Theocracy Save Folder"
+            initialdir=str(self.current_dir),
+            title=self.i18n.t("dialog_select_folder"),
         )
         if chosen:
             self.load_directory(Path(chosen))
 
     def on_repair_selected(self) -> None:
+        t = self.i18n.t
         selection = self.file_listbox.curselection()
         if not selection:
             messagebox.showwarning(
-                "No File Selected", "Please select a save file from the list first."
+                t("no_selection_title"), t("no_selection_msg")
             )
             return
 
         selected_file = self.listed_files[selection[0]]
 
         try:
-            report = repair_save_file(selected_file)
+            report = repair_save_file(selected_file, i18n=self.i18n)
             self._log("-" * 56 + "\n" + report)
-            idx = selection[0]
             self.load_directory(self.current_dir)
-            if idx < len(self.listed_files):
-                self.file_listbox.selection_set(idx)
         except Exception as err:
             messagebox.showerror(
-                "Repair Failed", f"Error repairing {selected_file.name}:\n{err}"
+                t("repair_failed_title"),
+                t("repair_failed_msg", filename=selected_file.name, err=err),
             )
 
     def _log(self, message: str) -> None:
