@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MARKER = b"cProvince"
+NEXT_SECTION_MARKER = b"cRealmUnit"
 FOOTER_LEN = 45
+LAST_PROVINCE_EXTRA_TAIL = 8  # Extra 8 bytes before the next section
 RECORD_UNIT = 17  # 68 bytes = 4 units (0x04), 85 bytes = 5 units (0x05)
 
 
@@ -48,7 +50,6 @@ def repair_province_block(
 
     pattern = bytes(buf[end_pos - best_len : end_pos])
 
-    # Walk backward to find the start of the repeating block
     copies = 1
     start_pos = end_pos - best_len
     while start_pos - best_len >= 0 and buf[start_pos - best_len : start_pos] == pattern:
@@ -62,11 +63,8 @@ def repair_province_block(
     stored_byte = buf[count_byte_idx]
     units_per_copy = best_len // RECORD_UNIT
     true_count = copies * units_per_copy
-
-    # Overflow occurred if true_count exceeded 255 (0xFF) or wrapped around
     overflowed = true_count > 255 or stored_byte != true_count
 
-    # Patch count byte back to 1 copy (0x04 or 0x05) and remove extra copies
     buf[count_byte_idx] = units_per_copy
     delete_end = end_pos - best_len
     del buf[start_pos:delete_end]
@@ -90,7 +88,7 @@ def repair_save_file(file_path: Path) -> str:
     buf = bytearray(file_path.read_bytes())
     original_size = len(buf)
 
-    # Collect (offset, map_name) for every cProvince marker
+    # Collect (offset, map_name) for all 44 cProvince markers
     provinces: list[tuple[int, str]] = []
     pos = 0
     while True:
@@ -103,23 +101,28 @@ def repair_save_file(file_path: Path) -> str:
     if len(provinces) < 2:
         return f"Skipped '{file_path.name}': not a valid Theocracy campaign save."
 
+    # Build end-of-repeating-block positions for every province:
+    # Provinces 0..42 end 45 bytes before the next cProvince.
+    end_positions = [idx - FOOTER_LEN for idx, _ in provinces[1:]]
+
+    # Province 43 (map43) ends 53 bytes (45 + 8) before the first cRealmUnit.
+    last_prov_idx = provinces[-1][0]
+    realm_unit_idx = buf.find(NEXT_SECTION_MARKER, last_prov_idx)
+    if realm_unit_idx != -1:
+        end_positions.append(realm_unit_idx - FOOTER_LEN - LAST_PROVINCE_EXTRA_TAIL)
+
     results: list[ProvinceResult] = []
 
-    # Pair province[i] (its map name) with province[i + 1]'s offset (where province[i] ends)
-    # Iterate right-to-left so byte deletions don't shift earlier offsets!
-    for i in range(len(provinces) - 2, -1, -1):
+    # Iterate right-to-left so byte deletions never shift earlier offsets
+    for i in range(len(end_positions) - 1, -1, -1):
         _, map_name = provinces[i]
-        next_idx, _ = provinces[i + 1]
-        end_pos = next_idx - FOOTER_LEN
-
-        res = repair_province_block(buf, map_name, end_pos)
+        res = repair_province_block(buf, map_name, end_positions[i])
         if res is not None:
             results.append(res)
 
     if not results:
         return f"'{file_path.name}' is already clean (no bloated province patterns found)."
 
-    # Restore ascending map order for display
     results.reverse()
     file_path.write_bytes(buf)
 
@@ -128,7 +131,7 @@ def repair_save_file(file_path: Path) -> str:
 
     lines = [
         f"Repaired '{file_path.name}'!",
-        f"  Provinces compacted : {len(results)}",
+        f"  Provinces compacted : {len(results)} / {len(provinces)}",
         f"  Size reduced        : {original_size:,} -> {len(buf):,} bytes (-{total_removed:,} bytes)",
         f"  Backup saved at     : {backup_path.name}",
     ]
