@@ -1,4 +1,6 @@
+import ctypes
 import locale
+import sys
 
 # Maps ISO 639-1 language prefixes to human-readable native names
 SUPPORTED_LANGUAGES: dict[str, str] = {
@@ -231,22 +233,57 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
 }
 
+# Windows primary language IDs (low 10 bits of LANGID) -> ISO 639-1 codes
+WINDOWS_PRIMARY_LANG_MAP: dict[int, str] = {
+    0x09: "en",  # English
+    0x05: "cs",  # Czech
+    0x0C: "fr",  # French
+    0x07: "de",  # German
+    0x10: "it",  # Italian
+    0x0E: "hu",  # Hungarian (Magyar)
+    0x15: "pl",  # Polish
+    0x0A: "es",  # Spanish
+}
 
 def detect_system_language() -> str:
-    """Detects the OS UI language and returns a supported 2-letter code (defaults to 'en')."""
+    """Detects the OS UI language on Windows (via Win32 API) and Linux/macOS (via locale)."""
+    # 1. Windows: query the active Windows Display Language directly
+    if sys.platform == "win32":
+        try:
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            primary_lang = lang_id & 0x3FF  # Mask lower 10 bits for primary language ID
+            if primary_lang in WINDOWS_PRIMARY_LANG_MAP:
+                return WINDOWS_PRIMARY_LANG_MAP[primary_lang]
+        except Exception:
+            pass
+
+    # 2. Linux / macOS (and fallback): initialize user locale and check code/name
     try:
+        locale.setlocale(locale.LC_ALL, "")
         sys_locale, _ = locale.getlocale()
-        if not sys_locale:
-            sys_locale = locale.getdefaultlocale()[0]  # type: ignore[deprecated]
         if sys_locale:
-            lang_code = sys_locale.split("_")[0].split("-")[0].lower()
-            if lang_code in TRANSLATIONS:
-                return lang_code
+            normalized = sys_locale.lower()
+            code = normalized.split("_")[0].split("-")[0]
+            if code in TRANSLATIONS:
+                return code
+            # Handle full Windows locale names like "Czech_Czechia" or "German_Germany"
+            name_map = {
+                "czech": "cs",
+                "french": "fr",
+                "german": "de",
+                "italian": "it",
+                "hungarian": "hu",
+                "polish": "pl",
+                "spanish": "es",
+            }
+            for prefix, iso in name_map.items():
+                if normalized.startswith(prefix):
+                    return iso
     except Exception:
         pass
+
     return "en"
-
-
+    
 class Translator:
     def __init__(self, lang: str | None = None) -> None:
         self.lang = lang if lang in TRANSLATIONS else detect_system_language()
